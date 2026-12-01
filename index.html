@@ -176,6 +176,22 @@
 
 <div class="modal" id="mdHist"><div class="sheet">
   <h3>Historial de muestras <button data-close>×</button></h3>
+  <div class="btns2" style="margin-bottom:8px">
+    <button class="btn dark" id="btnSync" type="button">🔄 Sincronizar</button>
+    <button class="btn sec" id="btnNube" type="button">☁️ Nube</button>
+  </div>
+  <div id="syncStatus" style="font-size:12px;color:#6b6b73;margin:0 2px 10px"></div>
+  <div class="card" id="nubeCfg" style="display:none">
+    <h2>Sincronizar con GitHub</h2>
+    <label class="f"><span>Usuario de GitHub</span><input id="ghOwner" placeholder="ingezequieljuv" autocapitalize="off" autocorrect="off"></label>
+    <label class="f"><span>Repositorio PRIVADO de datos</span><input id="ghRepo" placeholder="Muestras-Datos" autocapitalize="off" autocorrect="off"></label>
+    <label class="f"><span>Token</span><input id="ghToken" type="password" placeholder="github_pat_…" autocapitalize="off" autocorrect="off"></label>
+    <div class="hint">El token se queda guardado solo en este dispositivo.</div>
+    <div class="btns2">
+      <button class="btn pri" id="btnNubeOk" type="button">Probar y guardar</button>
+      <button class="btn sec" id="btnNubeOff" type="button">Desconectar</button>
+    </div>
+  </div>
   <div id="histList"></div>
 </div></div>
 
@@ -612,6 +628,7 @@ async function guardar(silencioso){
   const i=hist.findIndex(h=>h.id===d.id); if(i>=0) hist[i]=rec; else hist.unshift(rec);
   let ok=store.set(K_HIST,hist.slice(0,200));
   if(!ok){ rec.fotos=[]; ok=store.set(K_HIST,hist.slice(0,200)); if(ok&&!silencioso) toast("Guardado (sin fotos: memoria llena)"); else if(!ok) toast("No se pudo guardar en este navegador"); return; }
+  pendiente("up",d.id); sincronizar(true);
   if(!silencioso) toast("Muestra guardada ✅");
   actualizar();
 }
@@ -632,11 +649,103 @@ function pintarHist(){
     it.appendChild(t);
     const ab=document.createElement("button"); ab.textContent="Abrir"; ab.onclick=()=>{ cargar(h); cerrar("mdHist"); toast("Muestra cargada"); }; it.appendChild(ab);
     const del=document.createElement("button"); del.textContent="🗑"; del.onclick=()=>{ if(!del.dataset.arm){ del.dataset.arm="1"; del.textContent="¿Borrar?"; del.style.background="#c62828"; del.style.color="#fff"; setTimeout(()=>{ delete del.dataset.arm; del.textContent="🗑"; del.style.background=""; del.style.color=""; },3000); return; }
-      store.set(K_HIST,store.get(K_HIST,[]).filter(x=>x.id!==h.id)); if(state.id===h.id) state.id=null; pintarHist(); }; it.appendChild(del);
+      store.set(K_HIST,store.get(K_HIST,[]).filter(x=>x.id!==h.id)); if(state.id===h.id) state.id=null; pendiente("del",h.id); pintarHist(); sincronizar(true); }; it.appendChild(del);
     c.appendChild(it);
   });
 }
-$("btnHist").onclick=()=>{ pintarHist(); abrir("mdHist"); };
+$("btnHist").onclick=()=>{ pintarHist(); abrir("mdHist"); estadoSync(); sincronizar(true); };
+
+/* ---------- sincronización con GitHub ---------- */
+const K_SYNC="juvisa_muestras_sync_v1", K_PEND="juvisa_muestras_pend_v1";
+let sincronizando=false;
+function cfgSync(){ const c=store.get(K_SYNC,null); return c&&c.owner&&c.repo&&c.token?c:null; }
+function pendiente(tipo,id){ const p=store.get(K_PEND,{up:[],del:[]});
+  p.up=p.up.filter(x=>x!==id); p.del=p.del.filter(x=>x!==id); p[tipo].push(id); store.set(K_PEND,p); }
+function estadoSync(msg){
+  const c=cfgSync(), p=store.get(K_PEND,{up:[],del:[]}), n=p.up.length+p.del.length;
+  const last=store.get(K_SYNC+"_last",null);
+  $("syncStatus").textContent=msg||(!c?"Nube sin configurar: toca ☁️ Nube para conectar con GitHub."
+    :(navigator.onLine?"":"Sin internet. ")+(n?n+" cambio(s) pendientes de subir. ":"Todo sincronizado. ")+(last?"Última vez: "+new Date(last).toLocaleString("es-MX",{dateStyle:"short",timeStyle:"short"}):""));
+}
+function utf8b64(str){ const u=new TextEncoder().encode(str); let bin=""; for(let i=0;i<u.length;i+=0x8000) bin+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000)); return btoa(bin); }
+function b64utf8(b){ const bin=atob(b.replace(/\s/g,"")); const u=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) u[i]=bin.charCodeAt(i); return new TextDecoder().decode(u); }
+async function gh(c,path,opt){
+  opt=opt||{};
+  const r=await fetch("https://api.github.com/repos/"+encodeURIComponent(c.owner)+"/"+encodeURIComponent(c.repo)+"/"+path,{
+    method:opt.method||"GET", cache:"no-store",
+    headers:{"Authorization":"Bearer "+c.token,"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"},
+    body:opt.body?JSON.stringify(opt.body):undefined });
+  if(r.status===404&&opt.ok404) return null;
+  if(!r.ok){ const e=new Error("GitHub "+r.status); e.status=r.status; throw e; }
+  return r.status===204?{}:r.json();
+}
+async function listarRemoto(c){
+  const l=await gh(c,"contents/muestras",{ok404:true}); const m={};
+  (l||[]).forEach(f=>{ if(f.name.endsWith(".json")) m[f.name.slice(0,-5)]=f.sha; }); return m;
+}
+async function sincronizar(silencioso){
+  const c=cfgSync(); if(!c){ if(!silencioso){ estadoSync(); $("nubeCfg").style.display="block"; } return; }
+  if(!navigator.onLine){ estadoSync(); if(!silencioso) toast("Sin internet: se sube cuando haya señal"); return; }
+  if(sincronizando) return; sincronizando=true; estadoSync("Sincronizando…");
+  try{
+    const remoto=await listarRemoto(c);
+    let hist=store.get(K_HIST,[]); const p=store.get(K_PEND,{up:[],del:[]});
+    // 1) borrar en la nube
+    for(const id of p.del.slice()){
+      if(remoto[id]) await gh(c,"contents/muestras/"+id+".json",{method:"DELETE",body:{message:"Borrar muestra "+id,sha:remoto[id]}});
+      delete remoto[id]; p.del=p.del.filter(x=>x!==id); store.set(K_PEND,p);
+    }
+    // 2) subir cambios locales
+    for(const id of p.up.slice()){
+      const rec=hist.find(h=>h.id===id);
+      if(rec){
+        const limpio=Object.assign({},rec); delete limpio._sha;
+        const res=await gh(c,"contents/muestras/"+id+".json",{method:"PUT",body:{message:"Muestra "+(rec.ident||id),content:utf8b64(JSON.stringify(limpio)),sha:remoto[id]||undefined}});
+        rec._sha=res.content.sha; remoto[id]=rec._sha;
+      }
+      p.up=p.up.filter(x=>x!==id); store.set(K_PEND,p);
+    }
+    // 3) bajar lo que falta o cambió en otro dispositivo
+    const borradosAqui=new Set(p.del); let bajadas=0;
+    for(const id in remoto){
+      const loc=hist.find(h=>h.id===id);
+      if(loc&&loc._sha===remoto[id]) continue;
+      if(borradosAqui.has(id)) continue;
+      const blob=await gh(c,"git/blobs/"+remoto[id]);
+      const rec=JSON.parse(b64utf8(blob.content)); rec._sha=remoto[id];
+      if(loc && (loc.guardado||0)>(rec.guardado||0)){ pendiente("up",id); continue; }
+      if(loc) hist[hist.indexOf(loc)]=rec; else hist.push(rec); bajadas++;
+    }
+    // 4) quitar las que se borraron en otro dispositivo
+    const antes=hist.length; const pendUp=new Set(store.get(K_PEND,{up:[]}).up);
+    hist=hist.filter(h=>remoto[h.id]||!h._sha||pendUp.has(h.id));
+    hist.sort((a,b)=>(b.guardado||0)-(a.guardado||0));
+    if(!store.set(K_HIST,hist)){ hist.forEach(h=>{ if(h.fotos&&h.fotos.length>4) h.fotos=h.fotos.slice(0,4); }); store.set(K_HIST,hist); }
+    store.set(K_SYNC+"_last",Date.now());
+    estadoSync(); if($("mdHist").classList.contains("on")) pintarHist();
+    if(!silencioso||bajadas||antes!==hist.length) toast("Sincronizado ✅"+(bajadas?" · "+bajadas+" nueva(s)":""));
+  }catch(e){
+    const m=e.status===401?"Token inválido o vencido":e.status===403?"El token no tiene permiso (Contents: Read and write)":e.status===404?"No encuentro el repositorio":"No se pudo sincronizar";
+    estadoSync(m+". Se reintenta después."); if(!silencioso) toast(m);
+  }finally{ sincronizando=false; }
+}
+$("btnSync").onclick=()=>sincronizar(false);
+$("btnNube").onclick=()=>{ const v=$("nubeCfg").style.display==="none"; $("nubeCfg").style.display=v?"block":"none";
+  const c=store.get(K_SYNC,{})||{}; $("ghOwner").value=c.owner||"ingezequieljuv"; $("ghRepo").value=c.repo||"Muestras-Datos"; $("ghToken").value=c.token||""; };
+$("btnNubeOk").onclick=async()=>{
+  const c={owner:$("ghOwner").value.trim(),repo:$("ghRepo").value.trim(),token:$("ghToken").value.trim()};
+  if(!c.owner||!c.repo||!c.token){ toast("Llena usuario, repositorio y token"); return; }
+  if(!navigator.onLine){ toast("Necesitas internet para probar"); return; }
+  try{ const info=await gh(c,"",{});
+    if(!info.private){ toast("⚠️ Ese repositorio es PÚBLICO. Usa uno privado"); return; }
+    store.set(K_SYNC,c);
+    const p=store.get(K_PEND,{up:[],del:[]}); store.get(K_HIST,[]).forEach(h=>{ if(!h._sha&&!p.up.includes(h.id)) p.up.push(h.id); }); store.set(K_PEND,p);
+    $("nubeCfg").style.display="none"; toast("Conectado ✅"); sincronizar(false);
+  }catch(e){ toast(e.status===401?"Token inválido":e.status===404?"No encuentro ese repositorio (o el token no tiene acceso)":"No se pudo conectar"); }
+};
+$("btnNubeOff").onclick=()=>{ try{ localStorage.removeItem(K_SYNC); }catch(e){} $("ghToken").value=""; $("nubeCfg").style.display="none"; estadoSync(); toast("Nube desconectada"); };
+window.addEventListener("online",()=>sincronizar(true));
+setTimeout(()=>sincronizar(true),1500);
 function pintarListas(){
   const def=store.get(K_DEF,{});
   $("dlPlanta").innerHTML=""; (def.plantas||[]).forEach(p=>{ const o=document.createElement("option"); o.value=p; $("dlPlanta").appendChild(o); });

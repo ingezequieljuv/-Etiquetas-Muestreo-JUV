@@ -1,5 +1,5 @@
 // Etiquetas de Muestreo JUVISA – funciona sin internet
-const CACHE = "muestras-juvisa-v1";
+const CACHE = "muestras-juvisa-v2";
 const ARCHIVOS = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./apple-touch-icon.png"];
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ARCHIVOS)).then(() => self.skipWaiting()));
