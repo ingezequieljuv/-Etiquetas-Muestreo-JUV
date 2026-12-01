@@ -184,9 +184,9 @@
   <div class="card" id="nubeCfg" style="display:none">
     <h2>Sincronizar con GitHub</h2>
     <label class="f"><span>Usuario de GitHub</span><input id="ghOwner" placeholder="ingezequieljuv" autocapitalize="off" autocorrect="off"></label>
-    <label class="f"><span>Repositorio PRIVADO de datos</span><input id="ghRepo" placeholder="Muestras-Datos" autocapitalize="off" autocorrect="off"></label>
+    <label class="f"><span>Repositorio</span><input id="ghRepo" placeholder="-Etiquetas-Muestreo-JUV" autocapitalize="off" autocorrect="off"></label>
     <label class="f"><span>Token</span><input id="ghToken" type="password" placeholder="github_pat_…" autocapitalize="off" autocorrect="off"></label>
-    <div class="hint">El token se queda guardado solo en este dispositivo.</div>
+    <div class="hint">Las etiquetas se guardan en la carpeta «muestras» de este repositorio. El token se queda solo en este dispositivo.</div>
     <div class="btns2">
       <button class="btn pri" id="btnNubeOk" type="button">Probar y guardar</button>
       <button class="btn sec" id="btnNubeOff" type="button">Desconectar</button>
@@ -731,13 +731,12 @@ async function sincronizar(silencioso){
 }
 $("btnSync").onclick=()=>sincronizar(false);
 $("btnNube").onclick=()=>{ const v=$("nubeCfg").style.display==="none"; $("nubeCfg").style.display=v?"block":"none";
-  const c=store.get(K_SYNC,{})||{}; $("ghOwner").value=c.owner||"ingezequieljuv"; $("ghRepo").value=c.repo||"Muestras-Datos"; $("ghToken").value=c.token||""; };
+  const c=store.get(K_SYNC,{})||{}; $("ghOwner").value=c.owner||"ingezequieljuv"; $("ghRepo").value=c.repo||"-Etiquetas-Muestreo-JUV"; $("ghToken").value=c.token||""; };
 $("btnNubeOk").onclick=async()=>{
   const c={owner:$("ghOwner").value.trim(),repo:$("ghRepo").value.trim(),token:$("ghToken").value.trim()};
   if(!c.owner||!c.repo||!c.token){ toast("Llena usuario, repositorio y token"); return; }
   if(!navigator.onLine){ toast("Necesitas internet para probar"); return; }
   try{ const info=await gh(c,"",{});
-    if(!info.private){ toast("⚠️ Ese repositorio es PÚBLICO. Usa uno privado"); return; }
     store.set(K_SYNC,c);
     const p=store.get(K_PEND,{up:[],del:[]}); store.get(K_HIST,[]).forEach(h=>{ if(!h._sha&&!p.up.includes(h.id)) p.up.push(h.id); }); store.set(K_PEND,p);
     $("nubeCfg").style.display="none"; toast("Conectado ✅"); sincronizar(false);
